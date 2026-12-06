@@ -1,0 +1,15 @@
+apiVersion: v1alpha1
+kind: Role
+metadata:
+  name: role-template-visitor-logs-manage
+  labels:
+    halo.run/role-template: "true"
+    halo.run/hidden: "true"
+  annotations:
+    rbac.authorization.halo.run/module: "Visitor Logs"
+    rbac.authorization.halo.run/display-name: "访客记录管理"
+    rbac.authorization.halo.run/ui-permissions: '["system:visitor-logs:manage"]'
+rules:
+  - apiGroups: ["console.api.visitorlogs.clem.dev"]
+    resources: ["records", "stats", "blocked-ips"]
+    verbs: ["get", "list", "create", "update", "delete"]

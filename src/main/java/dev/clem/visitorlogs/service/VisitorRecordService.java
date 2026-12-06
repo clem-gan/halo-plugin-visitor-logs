@@ -1,0 +1,282 @@
+package dev.clem.visitorlogs.service;
+
+import dev.clem.visitorlogs.extension.VisitorRecord;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+import run.halo.app.extension.ListOptions;
+import run.halo.app.extension.Metadata;
+import run.halo.app.extension.ReactiveExtensionClient;
+
+@Component
+public class VisitorRecordService {
+
+    private static final Logger log = LoggerFactory.getLogger(VisitorRecordService.class);
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final long THROTTLE_MS = 60_000L;
+
+    public record RecordItem(
+        String name,
+        String ip,
+        Instant visitedAt,
+        String country,
+        String region,
+        String city,
+        String isp,
+        String deviceModel,
+        String os,
+        String browser,
+        String path,
+        String userAgent,
+        String source,
+        boolean bot,
+        boolean blocked
+    ) {
+        public static RecordItem from(VisitorRecord r, boolean blocked) {
+            VisitorRecord.VisitorRecordSpec s = r.getSpec();
+            return new RecordItem(
+                r.getMetadata().getName(),
+                s.getIp(),
+                s.getVisitedAt(),
+                s.getCountry(),
+                s.getRegion(),
+                s.getCity(),
+                s.getIsp(),
+                s.getDeviceModel(),
+                s.getOs(),
+                s.getBrowser(),
+                s.getPath(),
+                s.getUserAgent(),
+                s.getSource(),
+                s.isBot(),
+                blocked
+            );
+        }
+    }
+
+    public record RecordPage(List<RecordItem> items, long total, int page, int size) {
+    }
+
+    public record NameCount(String name, long count) {
+    }
+
+    public record StatsResponse(
+        long totalVisits,
+        long uniqueIps,
+        long todayVisits,
+        long todayUniqueIps,
+        long last3DaysVisits,
+        long last3DaysUniqueIps,
+        long blockedIpCount,
+        List<NameCount> topCities,
+        List<NameCount> topDevices
+    ) {
+    }
+
+    private final ReactiveExtensionClient client;
+    private final IpGeoService ipGeoService;
+    private final BlockedIpService blockedIpService;
+    private final ConcurrentHashMap<String, Long> recentHits = new ConcurrentHashMap<>();
+
+    public VisitorRecordService(ReactiveExtensionClient client, IpGeoService ipGeoService,
+                                BlockedIpService blockedIpService) {
+        this.client = client;
+        this.ipGeoService = ipGeoService;
+        this.blockedIpService = blockedIpService;
+    }
+
+    public void recordVisitAsync(String ip, String path, String userAgent) {
+        long nowMs = System.currentTimeMillis();
+        String key = ip + "|" + path;
+        Long prev = recentHits.get(key);
+        if (prev != null && (nowMs - prev) < THROTTLE_MS) {
+            return;
+        }
+        recentHits.put(key, nowMs);
+        if (recentHits.size() > 2000) {
+            recentHits.entrySet().removeIf(e -> (nowMs - e.getValue()) > 600_000L);
+        }
+
+        Mono.fromCallable(() -> {
+            DeviceParser.ParsedDevice dev = DeviceParser.parse(userAgent);
+            IpGeoService.GeoInfo geo = ipGeoService.lookup(ip);
+            VisitorRecord record = new VisitorRecord();
+            Metadata metadata = new Metadata();
+            metadata.setName("visit-" + UUID.randomUUID());
+            record.setMetadata(metadata);
+
+            VisitorRecord.VisitorRecordSpec spec = record.getSpec();
+            spec.setIp(ip);
+            spec.setVisitedAt(Instant.now());
+            spec.setCountry(geo.country());
+            spec.setRegion(geo.region());
+            spec.setCity(geo.city());
+            spec.setIsp(geo.isp());
+            spec.setDeviceModel(dev.deviceModel());
+            spec.setOs(dev.os());
+            spec.setBrowser(dev.browser());
+            spec.setPath(path);
+            spec.setUserAgent(userAgent != null ? userAgent : "");
+            spec.setSource("LIVE");
+            spec.setBot(dev.bot());
+            return record;
+        })
+        .subscribeOn(Schedulers.boundedElastic())
+        .flatMap(client::create)
+        .subscribe(
+            saved -> {},
+            err -> log.debug("Failed to record visit for {}: {}", ip, err.getMessage())
+        );
+    }
+
+    public Mono<RecordPage> queryPage(int page, int size, String keyword, boolean hideBots, int days) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        Instant cutoff = days > 0
+            ? LocalDate.now(ZONE).minusDays(days - 1L).atStartOfDay(ZONE).toInstant()
+            : null;
+
+        return listAllRecords()
+            .map(all -> {
+                List<VisitorRecord> filtered = all.stream()
+                    .filter(r -> {
+                        VisitorRecord.VisitorRecordSpec s = r.getSpec();
+                        if (s == null) return false;
+                        if (hideBots && s.isBot()) return false;
+                        if (cutoff != null && (s.getVisitedAt() == null || s.getVisitedAt().isBefore(cutoff))) {
+                            return false;
+                        }
+                        if (!kw.isEmpty()) {
+                            return containsIgnoreCase(s.getIp(), kw)
+                                || containsIgnoreCase(s.getCity(), kw)
+                                || containsIgnoreCase(s.getCountry(), kw)
+                                || containsIgnoreCase(s.getRegion(), kw)
+                                || containsIgnoreCase(s.getIsp(), kw)
+                                || containsIgnoreCase(s.getDeviceModel(), kw)
+                                || containsIgnoreCase(s.getOs(), kw)
+                                || containsIgnoreCase(s.getBrowser(), kw)
+                                || containsIgnoreCase(s.getPath(), kw);
+                        }
+                        return true;
+                    })
+                    .sorted(Comparator.comparing(
+                        (VisitorRecord r) -> r.getSpec().getVisitedAt(),
+                        Comparator.nullsLast(Comparator.reverseOrder())
+                    ))
+                    .toList();
+
+                long total = filtered.size();
+                int from = Math.min((safePage - 1) * safeSize, filtered.size());
+                int to = Math.min(from + safeSize, filtered.size());
+                List<RecordItem> items = filtered.subList(from, to).stream()
+                    .map(r -> RecordItem.from(r, blockedIpService.isBlocked(r.getSpec().getIp())))
+                    .toList();
+                return new RecordPage(items, total, safePage, safeSize);
+            });
+    }
+
+    public Mono<StatsResponse> computeStats(boolean hideBots) {
+        LocalDate today = LocalDate.now(ZONE);
+        Instant todayStart = today.atStartOfDay(ZONE).toInstant();
+        Instant threeDaysStart = today.minusDays(2).atStartOfDay(ZONE).toInstant();
+
+        return listAllRecords().map(all -> {
+            long totalVisits = 0;
+            Set<String> allIps = new HashSet<>();
+            long todayVisits = 0;
+            Set<String> todayIps = new HashSet<>();
+            long last3Visits = 0;
+            Set<String> last3Ips = new HashSet<>();
+            Map<String, Long> cityCounts = new LinkedHashMap<>();
+            Map<String, Long> deviceCounts = new LinkedHashMap<>();
+
+            for (VisitorRecord r : all) {
+                VisitorRecord.VisitorRecordSpec s = r.getSpec();
+                if (s == null) continue;
+                if (hideBots && s.isBot()) continue;
+
+                totalVisits++;
+                if (s.getIp() != null && !s.getIp().isBlank()) {
+                    allIps.add(s.getIp());
+                }
+                Instant ts = s.getVisitedAt();
+                if (ts != null) {
+                    if (!ts.isBefore(todayStart)) {
+                        todayVisits++;
+                        if (s.getIp() != null) todayIps.add(s.getIp());
+                    }
+                    if (!ts.isBefore(threeDaysStart)) {
+                        last3Visits++;
+                        if (s.getIp() != null) last3Ips.add(s.getIp());
+                    }
+                }
+                String city = (s.getCity() == null || s.getCity().isBlank()) ? "未知" : s.getCity();
+                cityCounts.merge(city, 1L, Long::sum);
+
+                String dev = (s.getDeviceModel() == null || s.getDeviceModel().isBlank()) ? "未知设备" : s.getDeviceModel();
+                deviceCounts.merge(dev, 1L, Long::sum);
+            }
+
+            List<NameCount> topCities = cityCounts.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(5)
+                .map(e -> new NameCount(e.getKey(), e.getValue()))
+                .toList();
+            List<NameCount> topDevices = deviceCounts.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(5)
+                .map(e -> new NameCount(e.getKey(), e.getValue()))
+                .toList();
+
+            return new StatsResponse(
+                totalVisits,
+                allIps.size(),
+                todayVisits,
+                todayIps.size(),
+                last3Visits,
+                last3Ips.size(),
+                blockedIpService.blockedCount(),
+                topCities,
+                topDevices
+            );
+        });
+    }
+
+    public Mono<Void> deleteRecord(String name) {
+        return client.fetch(VisitorRecord.class, name)
+            .flatMap(client::delete)
+            .then();
+    }
+
+    public Mono<Long> clearAll() {
+        return client.listAll(VisitorRecord.class, ListOptions.builder().build(), Sort.unsorted())
+            .flatMap(r -> client.delete(r).thenReturn(1L), 8)
+            .reduce(0L, Long::sum);
+    }
+
+    private Mono<List<VisitorRecord>> listAllRecords() {
+        Flux<VisitorRecord> flux = client.listAll(VisitorRecord.class, ListOptions.builder().build(), Sort.unsorted());
+        return flux.collectList();
+    }
+
+    private static boolean containsIgnoreCase(String value, String kw) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(kw);
+    }
+}

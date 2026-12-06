@@ -1,0 +1,11 @@
+.DS_Store
+Thumbs.db
+build/
+.lib/
+ui/node_modules/
+ui/build/
+ui/dist/
+*.jar
+*.log
+*.tmp
+visitor-logs-geo-cache.json

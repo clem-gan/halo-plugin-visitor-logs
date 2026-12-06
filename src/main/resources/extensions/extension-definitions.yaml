@@ -1,0 +1,9 @@
+apiVersion: plugin.halo.run/v1alpha1
+kind: ExtensionDefinition
+metadata:
+  name: visitor-logs-webfilter
+spec:
+  className: dev.clem.visitorlogs.VisitorLogWebFilter
+  extensionPointName: additional-webfilter
+  displayName: 访客访问记录过滤器
+  description: 记录公开页面访问的访客 IP、访问时间、城市和设备型号。
