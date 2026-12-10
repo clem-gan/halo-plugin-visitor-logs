@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Sort;
@@ -30,6 +31,12 @@ public class VisitorRecordService {
     private static final Logger log = LoggerFactory.getLogger(VisitorRecordService.class);
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final long THROTTLE_MS = 60_000L;
+    private static final long ENRICH_WINDOW_MS = 20_000L;
+    private static final Pattern VID_PATTERN = Pattern.compile("^v-[0-9a-f]{12}$");
+    private static final Pattern SCREEN_PATTERN = Pattern.compile("^\\d{2,5}x\\d{2,5}$");
+
+    private record RecentRecordRef(String recordName, long createdAtMs) {
+    }
 
     public record RecordItem(
         String name,
@@ -46,7 +53,9 @@ public class VisitorRecordService {
         String userAgent,
         String source,
         boolean bot,
-        boolean blocked
+        boolean blocked,
+        String visitorId,
+        String screen
     ) {
         public static RecordItem from(VisitorRecord r, boolean blocked) {
             VisitorRecord.VisitorRecordSpec s = r.getSpec();
@@ -65,7 +74,9 @@ public class VisitorRecordService {
                 s.getUserAgent(),
                 s.getSource(),
                 s.isBot(),
-                blocked
+                blocked,
+                s.getVisitorId(),
+                s.getScreen()
             );
         }
     }
@@ -84,6 +95,7 @@ public class VisitorRecordService {
         long last3DaysVisits,
         long last3DaysUniqueIps,
         long blockedIpCount,
+        long uniqueVisitors,
         List<NameCount> topCities,
         List<NameCount> topDevices
     ) {
@@ -92,7 +104,7 @@ public class VisitorRecordService {
     private final ReactiveExtensionClient client;
     private final IpGeoService ipGeoService;
     private final BlockedIpService blockedIpService;
-    private final ConcurrentHashMap<String, Long> recentHits = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, RecentRecordRef> recentHits = new ConcurrentHashMap<>();
 
     public VisitorRecordService(ReactiveExtensionClient client, IpGeoService ipGeoService,
                                 BlockedIpService blockedIpService) {
@@ -101,24 +113,28 @@ public class VisitorRecordService {
         this.blockedIpService = blockedIpService;
     }
 
-    public void recordVisitAsync(String ip, String path, String userAgent) {
+    public void recordVisitAsync(String ip, String path, String userAgent,
+                                DeviceParser.ClientHints hints, String cookieVisitorId) {
         long nowMs = System.currentTimeMillis();
         String key = ip + "|" + path;
-        Long prev = recentHits.get(key);
-        if (prev != null && (nowMs - prev) < THROTTLE_MS) {
+        RecentRecordRef prev = recentHits.get(key);
+        if (prev != null && (nowMs - prev.createdAtMs()) < THROTTLE_MS) {
             return;
         }
-        recentHits.put(key, nowMs);
+        String recordName = "visit-" + UUID.randomUUID();
+        recentHits.put(key, new RecentRecordRef(recordName, nowMs));
         if (recentHits.size() > 2000) {
-            recentHits.entrySet().removeIf(e -> (nowMs - e.getValue()) > 600_000L);
+            recentHits.entrySet().removeIf(e -> (nowMs - e.getValue().createdAtMs()) > 600_000L);
         }
 
+        String validVid = isValidVisitorId(cookieVisitorId) ? cookieVisitorId.trim() : "";
+
         Mono.fromCallable(() -> {
-            DeviceParser.ParsedDevice dev = DeviceParser.parse(userAgent);
+            DeviceParser.ParsedDevice dev = DeviceParser.parse(userAgent, hints);
             IpGeoService.GeoInfo geo = ipGeoService.lookup(ip);
             VisitorRecord record = new VisitorRecord();
             Metadata metadata = new Metadata();
-            metadata.setName("visit-" + UUID.randomUUID());
+            metadata.setName(recordName);
             record.setMetadata(metadata);
 
             VisitorRecord.VisitorRecordSpec spec = record.getSpec();
@@ -135,6 +151,9 @@ public class VisitorRecordService {
             spec.setUserAgent(userAgent != null ? userAgent : "");
             spec.setSource("LIVE");
             spec.setBot(dev.bot());
+            if (!validVid.isEmpty()) {
+                spec.setVisitorId(validVid);
+            }
             return record;
         })
         .subscribeOn(Schedulers.boundedElastic())
@@ -143,6 +162,62 @@ public class VisitorRecordService {
             saved -> {},
             err -> log.debug("Failed to record visit for {}: {}", ip, err.getMessage())
         );
+    }
+
+    public Mono<Void> enrichRecentVisit(String ip, String path, String userAgent, String visitorId,
+                                        DeviceParser.ClientHints hints, String screen) {
+        if (ip == null || ip.isBlank()) {
+            return Mono.empty();
+        }
+        String validVid = isValidVisitorId(visitorId) ? visitorId.trim() : "";
+        String validScreen = isValidScreen(screen) ? screen.trim() : "";
+        boolean hasHints = hints != null && hints.hasUsefulHints();
+        if (validVid.isEmpty() && validScreen.isEmpty() && !hasHints) {
+            return Mono.empty();
+        }
+
+        String cleanPath = (path == null || path.isBlank()) ? "/" : path.trim();
+        RecentRecordRef ref = recentHits.get(ip + "|" + cleanPath);
+        long nowMs = System.currentTimeMillis();
+        if (ref == null || (nowMs - ref.createdAtMs()) > ENRICH_WINDOW_MS) {
+            return Mono.empty();
+        }
+
+        return client.fetch(VisitorRecord.class, ref.recordName())
+            .flatMap(existing -> {
+                VisitorRecord.VisitorRecordSpec spec = existing.getSpec();
+                if (spec == null) {
+                    return Mono.empty();
+                }
+                boolean changed = false;
+                if (!validVid.isEmpty() && !validVid.equals(spec.getVisitorId())) {
+                    spec.setVisitorId(validVid);
+                    changed = true;
+                }
+                if (!validScreen.isEmpty() && !validScreen.equals(spec.getScreen())) {
+                    spec.setScreen(validScreen);
+                    changed = true;
+                }
+                if (hasHints && !spec.isBot()) {
+                    String effectiveUa = (spec.getUserAgent() != null && !spec.getUserAgent().isBlank())
+                        ? spec.getUserAgent()
+                        : userAgent;
+                    DeviceParser.ParsedDevice upgraded = DeviceParser.parse(effectiveUa, hints);
+                    if (!upgraded.deviceModel().equals(spec.getDeviceModel())) {
+                        spec.setDeviceModel(upgraded.deviceModel());
+                        changed = true;
+                    }
+                    if (!upgraded.os().equals(spec.getOs())) {
+                        spec.setOs(upgraded.os());
+                        changed = true;
+                    }
+                }
+                return changed ? client.update(existing).then() : Mono.empty();
+            })
+            .onErrorResume(err -> {
+                log.debug("Failed to enrich visit {}: {}", ref.recordName(), err.getMessage());
+                return Mono.empty();
+            });
     }
 
     public Mono<RecordPage> queryPage(int page, int size, String keyword, boolean hideBots, int days) {
@@ -172,7 +247,9 @@ public class VisitorRecordService {
                                 || containsIgnoreCase(s.getDeviceModel(), kw)
                                 || containsIgnoreCase(s.getOs(), kw)
                                 || containsIgnoreCase(s.getBrowser(), kw)
-                                || containsIgnoreCase(s.getPath(), kw);
+                                || containsIgnoreCase(s.getPath(), kw)
+                                || containsIgnoreCase(s.getVisitorId(), kw)
+                                || containsIgnoreCase(s.getScreen(), kw);
                         }
                         return true;
                     })
@@ -200,6 +277,7 @@ public class VisitorRecordService {
         return listAllRecords().map(all -> {
             long totalVisits = 0;
             Set<String> allIps = new HashSet<>();
+            Set<String> visitorIds = new HashSet<>();
             long todayVisits = 0;
             Set<String> todayIps = new HashSet<>();
             long last3Visits = 0;
@@ -215,6 +293,9 @@ public class VisitorRecordService {
                 totalVisits++;
                 if (s.getIp() != null && !s.getIp().isBlank()) {
                     allIps.add(s.getIp());
+                }
+                if (s.getVisitorId() != null && !s.getVisitorId().isBlank()) {
+                    visitorIds.add(s.getVisitorId());
                 }
                 Instant ts = s.getVisitedAt();
                 if (ts != null) {
@@ -253,6 +334,7 @@ public class VisitorRecordService {
                 last3Visits,
                 last3Ips.size(),
                 blockedIpService.blockedCount(),
+                visitorIds.size(),
                 topCities,
                 topDevices
             );
@@ -278,5 +360,13 @@ public class VisitorRecordService {
 
     private static boolean containsIgnoreCase(String value, String kw) {
         return value != null && value.toLowerCase(Locale.ROOT).contains(kw);
+    }
+
+    public static boolean isValidVisitorId(String vid) {
+        return vid != null && VID_PATTERN.matcher(vid.trim()).matches();
+    }
+
+    public static boolean isValidScreen(String screen) {
+        return screen != null && SCREEN_PATTERN.matcher(screen.trim()).matches();
     }
 }

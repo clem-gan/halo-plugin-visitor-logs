@@ -1,12 +1,14 @@
 package dev.clem.visitorlogs;
 
 import dev.clem.visitorlogs.service.BlockedIpService;
+import dev.clem.visitorlogs.service.DeviceParser;
 import dev.clem.visitorlogs.service.VisitorRecordService;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpCookie;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -23,6 +25,9 @@ import run.halo.app.security.AdditionalWebFilter;
 @Component
 public class VisitorLogWebFilter implements AdditionalWebFilter {
 
+    private static final String ACCEPT_CH_VALUE =
+        "Sec-CH-UA-Model, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Mobile";
+
     private static final byte[] FORBIDDEN_HTML = (
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\">"
         + "<title>403 Forbidden</title>"
@@ -34,7 +39,7 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
         "/apis/", "/api/", "/console", "/uc", "/login", "/logout", "/signup",
         "/themes/", "/plugins/", "/upload/", "/assets/", "/actuator",
         "/favicon", "/robots.txt", "/sitemap", "/rss", "/atom", "/custom.js", "/.well-known",
-        "/tougao/api/"
+        "/tougao/api/", "/visitor-logs/"
     );
 
     private static final List<String> EXCLUDED_EXTENSIONS = List.of(
@@ -77,7 +82,14 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
             return chain.filter(exchange);
         }
 
+        HttpHeaders respHeaders = exchange.getResponse().getHeaders();
+        respHeaders.set("Accept-CH", ACCEPT_CH_VALUE);
+        respHeaders.addAll(HttpHeaders.VARY, List.of("Sec-CH-UA-Model", "Sec-CH-UA-Platform"));
+
         String ua = request.getHeaders().getFirst(HttpHeaders.USER_AGENT);
+        DeviceParser.ClientHints hints = extractClientHints(request.getHeaders());
+        HttpCookie vidCookie = request.getCookies().getFirst("vl_vid");
+        String cookieVid = vidCookie != null ? vidCookie.getValue() : "";
 
         return chain.filter(exchange).doOnSuccess(ignored -> {
             if (ip.isBlank() || isLoopback(ip)) {
@@ -85,9 +97,28 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
             }
             HttpStatusCode status = exchange.getResponse().getStatusCode();
             if (status == null || status.is2xxSuccessful() || status.value() == 304) {
-                visitorRecordService.recordVisitAsync(ip, path, ua);
+                visitorRecordService.recordVisitAsync(ip, path, ua, hints, cookieVid);
             }
         });
+    }
+
+    private static DeviceParser.ClientHints extractClientHints(HttpHeaders headers) {
+        String model = unquote(headers.getFirst("Sec-CH-UA-Model"));
+        String platform = unquote(headers.getFirst("Sec-CH-UA-Platform"));
+        String platformVersion = unquote(headers.getFirst("Sec-CH-UA-Platform-Version"));
+        if (model.isEmpty() && platform.isEmpty() && platformVersion.isEmpty()) {
+            return null;
+        }
+        return new DeviceParser.ClientHints(model, platform, platformVersion);
+    }
+
+    private static String unquote(String value) {
+        if (value == null) return "";
+        String v = value.trim();
+        if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) {
+            v = v.substring(1, v.length() - 1).trim();
+        }
+        return v;
     }
 
     private static boolean shouldExcludePath(String path) {

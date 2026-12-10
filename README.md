@@ -1,6 +1,6 @@
 # Halo 访客记录插件（`visitor-logs`）
 
-适用于 **Halo 2.27+** 的轻量级网站访客记录与 IP 黑名单管理插件，支持在 Halo 后台仪表盘（Dashboard）直接查看近期访客，并提供完整的访客记录检索与一键拉黑/解封功能。
+适用于 **Halo 2.27+** 的轻量级网站访客记录与 IP 黑名单管理插件，支持在 Halo 后台仪表盘（Dashboard）直接查看近期访客，并提供完整的访客记录检索、浏览器访客 ID 关联、真实机型识别与一键拉黑/解封功能。
 
 ## 主要功能
 
@@ -8,14 +8,18 @@
   - **访客 IP**（自动读取 `X-Real-IP` / `X-Forwarded-For`）与运营商信息
   - **访问时间**（`Asia/Shanghai`）
   - **所属城市**（通过 `ip-api.com` 解析并持久化到本地缓存，自动过滤内网 IP）
-  - **设备型号、系统与浏览器**（支持识别 iPhone / iPad / 华为 / 荣耀 / 小米 Redmi / vivo / OPPO / 一加 / 三星 / Windows / Mac / Linux 及常见搜索引擎爬虫）
-  - **访问路径**，内置 60 秒同 IP + 同路径防刷去重
-- **仪表盘小部件（Dashboard Widget）**：
-  - 在「仪表盘」展示近期访客 IP、访问时间、城市、设备型号与访问路径
-  - 展示近 3 天独立 IP、今日独立 IP、近 3 天访问次数与已拉黑 IP 数
-  - 支持隐藏爬虫、刷新、调整显示条数与 **一键拉黑 / 解封 IP**
+  - **设备型号、系统、浏览器与屏幕分辨率**：
+    - 结合 `User-Agent` 与 **User-Agent Client Hints**（后端自动下发 `Accept-CH` 响应头读取 `Sec-CH-UA-Model`、`Sec-CH-UA-Platform`、`Sec-CH-UA-Platform-Version`，并配合前端 `navigator.userAgentData.getHighEntropyValues` 补充），有效绕过 Chrome/Android UA 折叠（如 `Android 10; K`），精准识别真实手机型号（vivo / 小米 / Redmi / OPPO / 华为 / 荣耀 / 一加 / 三星等）并区分 **Windows 10** 与 **Windows 11**。
+  - **浏览器级访客 ID（`v-xxxxxxxxxxxx`）**：
+    - 通过 `TemplateHeadProcessor` 向站点页面注入轻量脚本 `/visitor-logs/beacon.js`（约 2KB，无第三方依赖），基于屏幕参数、时区、语言、硬件线程/内存、2D Canvas 与 WebGL 渲染器生成匿名访客 ID（持久化于 `localStorage` 与 `vl_vid` Cookie），通过 CSRF 安全的 `GET /visitor-logs/beacon`（返回 `204`）补全。
+    - 点击任意访客 ID 即可筛选该设备在不同 IP 下的全部访问记录。
+    - **隐私与局限说明**：浏览器访客 ID 并非硬件设备码或网卡 MAC 地址（Web 标准与现代浏览器禁止网页读取 MAC/IMEI/序列号），若访客切换浏览器、使用无痕模式或清理浏览器数据后会重新生成；建议面向公网开放时在站点隐私政策中予以说明。
+  - **访问路径**，内置 60 秒同 IP + 同路径防刷去重。
+- **仪表盘小部件（Dashboard Widget）与一键显隐开关**：
+  - 在「仪表盘」展示近期访客 IP、访客 ID（支持随时显示/隐藏）、访问时间、城市、设备型号与访问路径，以及近 3 天独立 IP、今日独立 IP、近 3 天访问次数与已拉黑 IP 数。
+  - 支持在 **「工具 → 访客记录」右上角** 点击 **「仪表盘展示：已开启 / 已关闭」** 一键控制是否在仪表盘显示该小部件，也可直接在仪表盘小部件右上角点击 **「从仪表盘隐藏」**。
 - **完整管理页面（左侧菜单「工具 → 访客记录」）**：
-  - 支持按 **近 3 天 / 今日 / 近 7 天 / 全部记录** 筛选及关键词搜索
+  - 支持按 **近 3 天 / 今日 / 近 7 天 / 全部记录** 筛选及关键词搜索（支持搜索 IP、访客 ID、城市、设备、屏幕分辨率、路径）
   - 支持单条删除、清空历史记录
   - 提供独立 **IP 黑名单** 标签页，支持手动输入 IP 拉黑（带原因备注）与一键解封
 - **IP 黑名单实时拦截**：
@@ -25,9 +29,9 @@
 ## 安装使用
 
 ### 方式一：直接安装 Release JAR
-1. 在 GitHub Releases 下载 `visitor-logs-1.0.0.jar`。
+1. 在 GitHub Releases 下载最新 `visitor-logs-1.1.0.jar`。
 2. 登录 Halo 后台 → **插件 → 安装插件**，上传 JAR 并启用。
-3. 进入 Halo **仪表盘** → 点击右上角 **编辑** → 添加 **「访客统计 / 网站访客记录」** 小部件并保存；或直接从左侧菜单 **「工具 → 访客记录」** 进入完整页面。
+3. 进入 **工具 → 访客记录**，点击右上角 **「仪表盘展示：已关闭」** 即可一键启用仪表盘小部件（或进入 Halo **仪表盘 → 编辑** 手动添加 **「访客统计 / 网站访客记录」**）。
 
 ### 方式二：导入历史 Nginx 访问日志（可选）
 如果你希望把启用插件前几天的历史访问 IP 一并导入 Halo（PostgreSQL 存储），可使用随附脚本：
@@ -46,11 +50,21 @@ python3 scripts/import_nginx_logs.py --days 3 --logs /var/log/nginx/access.log /
    pnpm install
    pnpm build
    ```
-2. 准备 Halo 2.27+ 的 compile-only 依赖 JAR 至 `.lib/`（可直接从运行中的 `halo.jar` 的 `BOOT-INF/lib/` 提取 `api-*.jar`、Spring WebFlux、Jackson、Reactor 等依赖），然后执行：
+2. 准备 Halo 2.27+ 的 compile-only 依赖 JAR 至 `.lib/`（从运行中的 `halo.jar` 的 `BOOT-INF/lib/` 提取 `api-*.jar`、`thymeleaf-*.jar`、Spring WebFlux、Jackson、Reactor 等依赖），然后执行：
    ```bash
    ./build.sh
    ```
-   构建产物位于 `build/libs/visitor-logs-1.0.0.jar`。
+   构建产物位于 `build/libs/visitor-logs-1.1.0.jar`。
+
+## 更新日志
+
+### v1.1.0
+- 新增 **User-Agent Client Hints** 支持（`Accept-CH` + `Sec-CH-UA-*` 请求头 + 前端 `getHighEntropyValues` 信标补充），精准还原安卓手机真实型号并区分 Windows 10 / 11
+- 新增 **浏览器访客 ID**（基于 Canvas/WebGL/屏幕/硬件特征生成，支持点击跨 IP 关联同一设备记录）及屏幕分辨率展示
+- 新增 **仪表盘展示开关按钮**（支持在「工具 → 访客记录」页一键开启/关闭，或从仪表盘小部件一键隐藏）
+
+### v1.0.0
+- 初始版本：访客 IP / 时间 / 城市 / 设备型号采集、仪表盘小部件、完整管理页、一键拉黑 / 解封 IP 及历史 Nginx 日志导入脚本
 
 ## 许可证
 

@@ -52,11 +52,18 @@ export default definePlugin({
             label: '默认隐藏爬虫',
             value: false,
           },
+          {
+            $formkit: 'checkbox',
+            name: 'showVisitorId',
+            label: '显示访客 ID',
+            value: true,
+          },
         ],
         defaultConfig: {
           title: '网站访客记录',
           limit: 15,
           hideBots: false,
+          showVisitorId: true,
         },
         defaultSize: {
           w: 12,

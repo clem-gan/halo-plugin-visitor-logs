@@ -18,6 +18,8 @@ export interface RecordItem {
   source: string
   bot: boolean
   blocked: boolean
+  visitorId: string | null
+  screen: string | null
 }
 
 export interface RecordPage {
@@ -40,6 +42,7 @@ export interface StatsResponse {
   last3DaysVisits: number
   last3DaysUniqueIps: number
   blockedIpCount: number
+  uniqueVisitors: number
   topCities: NameCount[]
   topDevices: NameCount[]
 }
@@ -71,6 +74,10 @@ export const api = {
     axiosInstance.post<BlockedIpItem>(`${BASE}/blocked-ips`, payload),
   unblockIp: (ip: string) =>
     axiosInstance.delete(`${BASE}/blocked-ips/${encodeURIComponent(ip)}`),
+  dashboardVisibility: () =>
+    axiosInstance.get<{ enabled: boolean }>(`${BASE}/dashboard-visibility`),
+  setDashboardVisibility: (enabled: boolean) =>
+    axiosInstance.put<{ enabled: boolean }>(`${BASE}/dashboard-visibility`, { enabled }),
 }
 
 export function formatTime(value: string | null | undefined): string {

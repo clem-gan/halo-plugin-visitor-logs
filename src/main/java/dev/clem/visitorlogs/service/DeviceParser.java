@@ -9,6 +9,13 @@ public final class DeviceParser {
     public record ParsedDevice(String deviceModel, String os, String browser, boolean bot) {
     }
 
+    public record ClientHints(String model, String platform, String platformVersion) {
+        public boolean hasUsefulHints() {
+            return (model != null && !model.isBlank() && !"K".equalsIgnoreCase(model.trim()))
+                || (platformVersion != null && !platformVersion.isBlank());
+        }
+    }
+
     private static final Pattern IPHONE_OS = Pattern.compile("iPhone OS (\\d+[._]\\d+(?:[._]\\d+)?)", Pattern.CASE_INSENSITIVE);
     private static final Pattern IPAD_OS = Pattern.compile("CPU OS (\\d+[._]\\d+(?:[._]\\d+)?)", Pattern.CASE_INSENSITIVE);
     private static final Pattern ANDROID_VER = Pattern.compile("Android\\s+(\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
@@ -32,6 +39,62 @@ public final class DeviceParser {
     }
 
     public static ParsedDevice parse(String userAgent) {
+        return parse(userAgent, null);
+    }
+
+    public static ParsedDevice parse(String userAgent, ClientHints hints) {
+        ParsedDevice base = parseBase(userAgent);
+        if (hints == null || base.bot()) {
+            return base;
+        }
+        String deviceModel = base.deviceModel();
+        String os = base.os();
+
+        String hintModel = hints.model() == null ? "" : hints.model().trim();
+        String hintPlatform = hints.platform() == null ? "" : hints.platform().trim();
+        String hintVersion = hints.platformVersion() == null ? "" : hints.platformVersion().trim();
+
+        if (!hintModel.isEmpty() && !"K".equalsIgnoreCase(hintModel)) {
+            if ("HarmonyOS".equalsIgnoreCase(hintPlatform) || "OpenHarmony".equalsIgnoreCase(hintPlatform)
+                || os.contains("HarmonyOS")) {
+                deviceModel = hintModel.toUpperCase(Locale.ROOT).startsWith("HUAWEI")
+                    ? hintModel
+                    : "华为 " + hintModel;
+            } else {
+                deviceModel = classifyAndroidModel(hintModel);
+            }
+        }
+
+        if (!hintVersion.isEmpty()) {
+            String platLower = hintPlatform.isEmpty()
+                ? os.toLowerCase(Locale.ROOT)
+                : hintPlatform.toLowerCase(Locale.ROOT);
+            if (platLower.contains("windows")) {
+                int major = parseMajorVersion(hintVersion);
+                if (major >= 13) {
+                    os = "Windows 11";
+                    deviceModel = "Windows 11 PC";
+                } else if (major >= 1) {
+                    os = "Windows 10";
+                    deviceModel = "Windows 10 PC";
+                }
+            } else if (platLower.contains("android")) {
+                String cleanVer = formatAndroidHintVersion(hintVersion);
+                if (!cleanVer.isEmpty()) {
+                    os = "Android " + cleanVer;
+                }
+            } else if (platLower.contains("mac")) {
+                String cleanVer = formatMacHintVersion(hintVersion);
+                if (!cleanVer.isEmpty()) {
+                    os = "macOS " + cleanVer;
+                }
+            }
+        }
+
+        return new ParsedDevice(deviceModel, os, base.browser(), false);
+    }
+
+    private static ParsedDevice parseBase(String userAgent) {
         if (userAgent == null || userAgent.isBlank()) {
             return new ParsedDevice("未知设备", "未知", "未知", false);
         }
@@ -41,13 +104,11 @@ public final class DeviceParser {
         String browser = parseBrowser(ua, lower);
         String os = parseOs(ua, lower);
 
-        // 1. Bot detection
         String botName = detectBotName(lower);
         if (botName != null) {
             return new ParsedDevice(botName, os, browser, true);
         }
 
-        // 2. Apple devices
         if (lower.contains("iphone")) {
             Matcher m = IPHONE_OS.matcher(ua);
             String ios = m.find() ? "iOS " + m.group(1).replace('_', '.') : "iOS";
@@ -59,7 +120,6 @@ public final class DeviceParser {
             return new ParsedDevice("iPad (" + ipados + ")", ipados, browser, false);
         }
 
-        // 3. HarmonyOS / Android
         if (lower.contains("harmonyos") || lower.contains("openharmony")) {
             String model = extractAndroidModel(ua);
             if (!model.isEmpty() && !model.equalsIgnoreCase("K") && !model.equalsIgnoreCase("Phone")) {
@@ -74,7 +134,6 @@ public final class DeviceParser {
             return new ParsedDevice(device, os, browser, false);
         }
 
-        // 4. Desktop
         if (lower.contains("windows")) {
             return new ParsedDevice("Windows PC", os, browser, false);
         }
@@ -89,6 +148,33 @@ public final class DeviceParser {
         }
 
         return new ParsedDevice("其他设备", os, browser, false);
+    }
+
+    private static int parseMajorVersion(String version) {
+        String[] parts = version.split("\\.");
+        if (parts.length == 0) return -1;
+        try {
+            return Integer.parseInt(parts[0].replaceAll("[^0-9]", ""));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static String formatAndroidHintVersion(String version) {
+        String[] parts = version.split("\\.");
+        if (parts.length == 0) return "";
+        if (parts.length == 1 || "0".equals(parts[1])) {
+            return parts[0];
+        }
+        return parts[0] + "." + parts[1];
+    }
+
+    private static String formatMacHintVersion(String version) {
+        String[] parts = version.split("\\.");
+        if (parts.length >= 2) {
+            return "0".equals(parts[1]) ? parts[0] : parts[0] + "." + parts[1];
+        }
+        return version;
     }
 
     private static String detectBotName(String lower) {
@@ -134,7 +220,6 @@ public final class DeviceParser {
         if (candidate.endsWith("; wv") || candidate.equals("wv")) {
             candidate = candidate.replace("; wv", "").trim();
         }
-        // Skip locale tokens or generic "U"/"Linux"
         if (candidate.equalsIgnoreCase("U") || candidate.equalsIgnoreCase("wv")
             || candidate.matches("^[a-z]{2}[-_][A-Za-z]{2}$")) {
             return "";
@@ -142,7 +227,7 @@ public final class DeviceParser {
         return candidate;
     }
 
-    private static String classifyAndroidModel(String model) {
+    public static String classifyAndroidModel(String model) {
         if (model == null || model.isBlank() || model.equalsIgnoreCase("K")) {
             return "Android 手机";
         }

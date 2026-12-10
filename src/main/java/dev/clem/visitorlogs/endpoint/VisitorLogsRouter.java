@@ -1,10 +1,17 @@
 package dev.clem.visitorlogs.endpoint;
 
 import dev.clem.visitorlogs.service.BlockedIpService;
+import dev.clem.visitorlogs.service.DashboardVisibilityService;
+import dev.clem.visitorlogs.service.DeviceParser;
 import dev.clem.visitorlogs.service.VisitorRecordService;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.Principal;
 import java.util.Map;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
@@ -22,12 +29,20 @@ public class VisitorLogsRouter {
     public record BlockIpRequest(String ip, String reason, String city, String deviceModel) {
     }
 
+    public record VisibilityRequest(boolean enabled) {
+    }
+
     private final VisitorRecordService recordService;
     private final BlockedIpService blockedIpService;
+    private final DashboardVisibilityService dashboardVisibilityService;
+    private final String beaconJs;
 
-    public VisitorLogsRouter(VisitorRecordService recordService, BlockedIpService blockedIpService) {
+    public VisitorLogsRouter(VisitorRecordService recordService, BlockedIpService blockedIpService,
+                             DashboardVisibilityService dashboardVisibilityService) {
         this.recordService = recordService;
         this.blockedIpService = blockedIpService;
+        this.dashboardVisibilityService = dashboardVisibilityService;
+        this.beaconJs = loadBeaconJs();
     }
 
     @Bean
@@ -40,6 +55,10 @@ public class VisitorLogsRouter {
             .GET(BASE + "/blocked-ips", this::listBlocked)
             .POST(BASE + "/blocked-ips", this::blockIp)
             .DELETE(BASE + "/blocked-ips/{ip}", this::unblockIp)
+            .GET(BASE + "/dashboard-visibility", this::getDashboardVisibility)
+            .PUT(BASE + "/dashboard-visibility", this::setDashboardVisibility)
+            .GET("/visitor-logs/beacon.js", this::serveBeaconJs)
+            .GET("/visitor-logs/beacon", this::receiveBeacon)
             .build();
     }
 
@@ -87,6 +106,65 @@ public class VisitorLogsRouter {
         String ip = request.pathVariable("ip");
         return blockedIpService.unblockIp(ip)
             .then(ServerResponse.ok().bodyValue(Map.of("unblocked", ip)));
+    }
+
+    private Mono<ServerResponse> getDashboardVisibility(ServerRequest request) {
+        return request.principal()
+            .map(Principal::getName)
+            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录")))
+            .flatMap(dashboardVisibilityService::getVisibility)
+            .flatMap(res -> ServerResponse.ok().bodyValue(res));
+    }
+
+    private Mono<ServerResponse> setDashboardVisibility(ServerRequest request) {
+        return request.principal()
+            .map(Principal::getName)
+            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录")))
+            .flatMap(username -> request.bodyToMono(VisibilityRequest.class)
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空")))
+                .flatMap(req -> dashboardVisibilityService.setVisibility(username, req.enabled())))
+            .flatMap(res -> ServerResponse.ok().bodyValue(res));
+    }
+
+    private Mono<ServerResponse> serveBeaconJs(ServerRequest request) {
+        return ServerResponse.ok()
+            .header(HttpHeaders.CONTENT_TYPE, "application/javascript; charset=utf-8")
+            .cacheControl(CacheControl.maxAge(java.time.Duration.ofDays(1)).cachePublic())
+            .bodyValue(beaconJs);
+    }
+
+    private Mono<ServerResponse> receiveBeacon(ServerRequest request) {
+        String ip = extractCallerIp(request);
+        if (ip.isEmpty() || "127.0.0.1".equals(ip) || "::1".equals(ip) || "0:0:0:0:0:0:0:1".equals(ip)) {
+            return noContent();
+        }
+        String vid = request.queryParam("vid").orElse("");
+        String path = request.queryParam("path").orElse("/");
+        String model = request.queryParam("m").orElse("");
+        String platform = request.queryParam("p").orElse("");
+        String platformVersion = request.queryParam("pv").orElse("");
+        String screen = request.queryParam("sc").orElse("");
+        String ua = request.headers().firstHeader(HttpHeaders.USER_AGENT);
+        DeviceParser.ClientHints hints = new DeviceParser.ClientHints(model, platform, platformVersion);
+
+        return recordService.enrichRecentVisit(ip, path, ua, vid, hints, screen)
+            .then(noContent());
+    }
+
+    private static Mono<ServerResponse> noContent() {
+        return ServerResponse.noContent()
+            .cacheControl(CacheControl.noStore())
+            .build();
+    }
+
+    private static String loadBeaconJs() {
+        try (InputStream in = VisitorLogsRouter.class.getClassLoader().getResourceAsStream("static/visitor-beacon.js")) {
+            if (in != null) {
+                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     private static String extractCallerIp(ServerRequest request) {

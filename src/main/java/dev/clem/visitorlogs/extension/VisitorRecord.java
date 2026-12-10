@@ -38,6 +38,8 @@ public class VisitorRecord extends AbstractExtension {
         private String userAgent;
         private String source;
         private boolean bot;
+        private String visitorId;
+        private String screen;
 
         public String getIp() {
             return ip;
@@ -141,6 +143,22 @@ public class VisitorRecord extends AbstractExtension {
 
         public void setBot(boolean bot) {
             this.bot = bot;
+        }
+
+        public String getVisitorId() {
+            return visitorId;
+        }
+
+        public void setVisitorId(String visitorId) {
+            this.visitorId = visitorId;
+        }
+
+        public String getScreen() {
+            return screen;
+        }
+
+        public void setScreen(String screen) {
+            this.screen = screen;
         }
     }
 }

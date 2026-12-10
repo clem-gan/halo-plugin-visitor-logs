@@ -11,5 +11,5 @@ metadata:
     rbac.authorization.halo.run/ui-permissions: '["system:visitor-logs:manage"]'
 rules:
   - apiGroups: ["console.api.visitorlogs.clem.dev"]
-    resources: ["records", "stats", "blocked-ips"]
+    resources: ["records", "stats", "blocked-ips", "dashboard-visibility"]
     verbs: ["get", "list", "create", "update", "delete"]

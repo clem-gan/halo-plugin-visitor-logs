@@ -24,12 +24,13 @@ const props = withDefaults(
       title?: string
       limit?: number | string
       hideBots?: boolean
+      showVisitorId?: boolean
     }
     previewMode?: boolean
     editMode?: boolean
   }>(),
   {
-    config: () => ({ title: '网站访客记录', limit: 15, hideBots: false }),
+    config: () => ({ title: '网站访客记录', limit: 15, hideBots: false, showVisitorId: true }),
     previewMode: false,
     editMode: false,
   },
@@ -40,6 +41,7 @@ const items = ref<RecordItem[]>([])
 const stats = ref<StatsResponse | null>(null)
 const loading = ref(false)
 const localHideBots = ref(Boolean(props.config?.hideBots))
+const localShowVisitorId = ref(props.config?.showVisitorId !== false)
 
 const widgetTitle = computed(() => props.config?.title?.trim() || '网站访客记录')
 const pageLimit = computed(() => {
@@ -75,9 +77,34 @@ function toggleHideBots() {
   fetchData()
 }
 
-function openFullPage() {
+function toggleShowVisitorId() {
+  localShowVisitorId.value = !localShowVisitorId.value
+}
+
+function openFullPage(keyword?: string) {
   if (props.editMode || props.previewMode) return
-  router.push('/visitor-logs')
+  if (keyword) {
+    router.push({ path: '/visitor-logs', query: { keyword } })
+  } else {
+    router.push('/visitor-logs')
+  }
+}
+
+function hideFromDashboard() {
+  if (props.editMode || props.previewMode) return
+  Dialog.warning({
+    title: '从仪表盘隐藏访客记录',
+    description: '隐藏后该小部件将从仪表盘移除，您随时可以在左侧菜单「工具 → 访客记录」右上角重新开启仪表盘展示。',
+    confirmType: 'primary',
+    onConfirm: async () => {
+      try {
+        await api.setDashboardVisibility(false)
+        Toast.success('已从仪表盘隐藏，刷新页面生效；可在「工具 → 访客记录」中随时重新开启')
+      } catch (e: any) {
+        Toast.error(e?.response?.data?.detail || '操作失败')
+      }
+    },
+  })
 }
 
 function confirmBlock(item: RecordItem) {
@@ -148,9 +175,10 @@ function deviceKind(item: RecordItem): 'bot' | 'phone' | 'tablet' | 'pc' {
 }
 
 watch(
-  () => [props.config?.limit, props.config?.hideBots],
-  ([, hideBots]) => {
+  () => [props.config?.limit, props.config?.hideBots, props.config?.showVisitorId],
+  ([, hideBots, showVisitorId]) => {
     localHideBots.value = Boolean(hideBots)
+    localShowVisitorId.value = showVisitorId !== false
     fetchData()
   },
 )
@@ -180,6 +208,9 @@ onMounted(fetchData)
         </div>
 
         <div class="vl-widget-actions">
+          <VButton size="xs" @click="toggleShowVisitorId">
+            {{ localShowVisitorId ? '隐藏访客ID' : '显示访客ID' }}
+          </VButton>
           <VButton size="xs" @click="toggleHideBots">
             {{ localHideBots ? '已隐藏爬虫' : '显示全部' }}
           </VButton>
@@ -189,7 +220,10 @@ onMounted(fetchData)
             </template>
             刷新
           </VButton>
-          <VButton v-if="!editMode && !previewMode" size="xs" type="secondary" @click="openFullPage">
+          <VButton v-if="!editMode && !previewMode" size="xs" @click="hideFromDashboard">
+            从仪表盘隐藏
+          </VButton>
+          <VButton v-if="!editMode && !previewMode" size="xs" type="secondary" @click="openFullPage()">
             全部记录
           </VButton>
         </div>
@@ -208,6 +242,7 @@ onMounted(fetchData)
           <thead>
             <tr>
               <th>IP 地址</th>
+              <th v-if="localShowVisitorId">访客 ID</th>
               <th>访问时间</th>
               <th>城市</th>
               <th>设备型号</th>
@@ -226,6 +261,18 @@ onMounted(fetchData)
                 </div>
                 <div v-if="item.isp" class="vl-sub">{{ item.isp }}</div>
               </td>
+              <td v-if="localShowVisitorId">
+                <button
+                  v-if="item.visitorId"
+                  type="button"
+                  class="vl-vid-pill"
+                  :title="`点击查看访客 ${item.visitorId} 的全部访问记录`"
+                  @click="openFullPage(item.visitorId)"
+                >
+                  {{ item.visitorId }}
+                </button>
+                <span v-else class="vl-sub">-</span>
+              </td>
               <td class="vl-time">{{ formatTime(item.visitedAt) }}</td>
               <td>
                 <span class="vl-city">{{ item.city || '未知' }}</span>
@@ -240,7 +287,7 @@ onMounted(fetchData)
                   <VTag v-if="item.bot" theme="default" class="vl-bot-tag">爬虫</VTag>
                 </div>
                 <div class="vl-sub">
-                  {{ [item.os, item.browser].filter(Boolean).join(' · ') }}
+                  {{ [item.os, item.browser, item.screen].filter(Boolean).join(' · ') }}
                 </div>
               </td>
               <td>
@@ -330,6 +377,7 @@ onMounted(fetchData)
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .vl-widget-content {
   flex: 1;
@@ -386,6 +434,21 @@ onMounted(fetchData)
   color: #111827;
   white-space: nowrap;
 }
+.vl-vid-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid #e0e7ff;
+  background: #eef2ff;
+  color: #3730a3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vl-vid-pill:hover {
+  background: #e0e7ff;
+}
 .vl-time {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -422,14 +485,14 @@ onMounted(fetchData)
 .vl-sub {
   font-size: 11px;
   color: #6b7280;
-  max-width: 220px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .vl-path {
   display: inline-block;
-  max-width: 200px;
+  max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

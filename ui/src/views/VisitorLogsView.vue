@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   Dialog,
   IconComputer,
   IconDeleteBin,
   IconEye,
+  IconEyeOff,
   IconForbidLine,
   IconPhone,
   IconRefreshLine,
@@ -22,17 +24,21 @@ import {
 } from '@halo-dev/components'
 import { type BlockedIpItem, type RecordItem, type StatsResponse, api, formatTime } from '@/api'
 
+const route = useRoute()
 const activeTab = ref<'records' | 'blocked'>('records')
 
 const items = ref<RecordItem[]>([])
 const total = ref(0)
 const page = ref(1)
 const size = 20
-const keyword = ref('')
+const keyword = ref(typeof route.query.keyword === 'string' ? route.query.keyword : '')
 const hideBots = ref(false)
 const days = ref(3)
 const loading = ref(false)
 const stats = ref<StatsResponse | null>(null)
+
+const dashboardEnabled = ref<boolean | null>(null)
+const dashboardLoading = ref(false)
 
 const blockedList = ref<BlockedIpItem[]>([])
 const blockedLoading = ref(false)
@@ -90,6 +96,30 @@ async function fetchBlocked() {
   }
 }
 
+async function fetchDashboardVisibility() {
+  try {
+    const { data } = await api.dashboardVisibility()
+    dashboardEnabled.value = data.enabled
+  } catch (e) {
+    console.error(e)
+  }
+}
+
+async function toggleDashboardVisibility() {
+  if (dashboardEnabled.value === null) return
+  const next = !dashboardEnabled.value
+  dashboardLoading.value = true
+  try {
+    const { data } = await api.setDashboardVisibility(next)
+    dashboardEnabled.value = data.enabled
+    Toast.success(data.enabled ? '已开启仪表盘展示，进入「仪表盘」即可查看' : '已关闭仪表盘展示')
+  } catch (e: any) {
+    Toast.error(e?.response?.data?.detail || '切换仪表盘展示失败')
+  } finally {
+    dashboardLoading.value = false
+  }
+}
+
 function switchTab(tab: 'records' | 'blocked') {
   activeTab.value = tab
   if (tab === 'records') {
@@ -112,6 +142,19 @@ function toggleBots() {
 }
 
 function onSearch() {
+  page.value = 1
+  fetchAll()
+}
+
+function filterByVisitorId(vid: string) {
+  keyword.value = vid
+  page.value = 1
+  activeTab.value = 'records'
+  fetchAll()
+}
+
+function clearSearch() {
+  keyword.value = ''
   page.value = 1
   fetchAll()
 }
@@ -249,9 +292,22 @@ function deviceKind(item: RecordItem): 'bot' | 'phone' | 'tablet' | 'pc' {
   return 'pc'
 }
 
+watch(
+  () => route.query.keyword,
+  (val) => {
+    const kw = typeof val === 'string' ? val : ''
+    if (kw !== keyword.value) {
+      keyword.value = kw
+      page.value = 1
+      fetchAll()
+    }
+  },
+)
+
 onMounted(() => {
   fetchAll()
   fetchBlocked()
+  fetchDashboardVisibility()
 })
 </script>
 
@@ -262,6 +318,18 @@ onMounted(() => {
     </template>
     <template #actions>
       <VSpace>
+        <VButton
+          v-if="dashboardEnabled !== null"
+          :type="dashboardEnabled ? 'secondary' : 'default'"
+          :loading="dashboardLoading"
+          @click="toggleDashboardVisibility"
+        >
+          <template #icon>
+            <IconEye v-if="dashboardEnabled" />
+            <IconEyeOff v-else />
+          </template>
+          {{ dashboardEnabled ? '仪表盘展示：已开启' : '仪表盘展示：已关闭' }}
+        </VButton>
         <VButton v-if="activeTab === 'records'" @click="toggleBots">
           {{ hideBots ? '已隐藏爬虫' : '显示全部（含爬虫）' }}
         </VButton>
@@ -313,7 +381,7 @@ onMounted(() => {
       <div class="vl-kpi-card">
         <div class="vl-kpi-label">今日独立 IP</div>
         <div class="vl-kpi-value">{{ stats.todayUniqueIps }}</div>
-        <div class="vl-kpi-sub">今日访问 {{ stats.todayVisits }} 次</div>
+        <div class="vl-kpi-sub">今日访问 {{ stats.todayVisits }} 次 · 识别访客设备 {{ stats.uniqueVisitors }} 台</div>
       </div>
       <div class="vl-kpi-card">
         <div class="vl-kpi-label">黑名单 IP 数</div>
@@ -357,9 +425,10 @@ onMounted(() => {
               v-model="keyword"
               type="text"
               class="vl-search-input"
-              placeholder="搜索 IP / 城市 / 设备型号 / 路径..."
+              placeholder="搜索 IP / 访客 ID / 城市 / 设备 / 路径..."
             />
             <VButton size="sm" @click="onSearch">搜索</VButton>
+            <VButton v-if="keyword" size="sm" @click="clearSearch">重置</VButton>
           </form>
         </div>
       </template>
@@ -375,6 +444,7 @@ onMounted(() => {
           <thead>
             <tr>
               <th>IP 地址</th>
+              <th>访客 ID</th>
               <th>访问时间</th>
               <th>城市</th>
               <th>设备型号</th>
@@ -393,6 +463,18 @@ onMounted(() => {
                 </div>
                 <div v-if="item.isp" class="vl-sub">{{ item.isp }}</div>
               </td>
+              <td>
+                <button
+                  v-if="item.visitorId"
+                  type="button"
+                  class="vl-vid-pill"
+                  :title="`点击筛选同一访客设备 (${item.visitorId}) 的所有 IP 记录`"
+                  @click="filterByVisitorId(item.visitorId)"
+                >
+                  {{ item.visitorId }}
+                </button>
+                <span v-else class="vl-sub">-</span>
+              </td>
               <td class="vl-time">{{ formatTime(item.visitedAt) }}</td>
               <td>{{ item.city || '未知' }}</td>
               <td>
@@ -406,7 +488,8 @@ onMounted(() => {
                 </div>
               </td>
               <td>
-                <span class="vl-os">{{ [item.os, item.browser].filter(Boolean).join(' · ') || '-' }}</span>
+                <div class="vl-os">{{ [item.os, item.browser].filter(Boolean).join(' · ') || '-' }}</div>
+                <div v-if="item.screen" class="vl-sub">屏幕 {{ item.screen }}</div>
               </td>
               <td>
                 <span class="vl-path" :title="item.path">{{ item.path || '/' }}</span>
@@ -702,6 +785,21 @@ onMounted(() => {
   font-weight: 500;
   color: #111827;
   white-space: nowrap;
+}
+.vl-vid-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid #e0e7ff;
+  background: #eef2ff;
+  color: #3730a3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vl-vid-pill:hover {
+  background: #e0e7ff;
 }
 .vl-sub {
   font-size: 11.5px;
