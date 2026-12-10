@@ -22,5 +22,5 @@ if [ -d ui/build/dist ]; then
   cp -r ui/build/dist/* build/classes/console/
 fi
 
-jar --create --file build/libs/visitor-logs-1.1.0.jar -C build/classes .
-echo "OK: build/libs/visitor-logs-1.1.0.jar"
+jar --create --file build/libs/visitor-logs-1.2.0.jar -C build/classes .
+echo "OK: build/libs/visitor-logs-1.2.0.jar"

@@ -12,7 +12,7 @@ import run.halo.app.theme.dialect.TemplateHeadProcessor;
 public class VisitorHeadProcessor implements TemplateHeadProcessor {
 
     private static final String SCRIPT_TAG =
-        "<script src=\"/visitor-logs/beacon.js?v=1.1.0\" defer></script>\n";
+        "<script src=\"/visitor-logs/beacon.js?v=1.2.0\" defer></script>\n";
 
     @Override
     public Mono<Void> process(ITemplateContext context, IModel model,

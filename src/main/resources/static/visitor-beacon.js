@@ -99,6 +99,22 @@
     return true;
   }
 
+  function showBlockedPage() {
+    try {
+      window.sessionStorage.removeItem('vl_bcn');
+    } catch (e) {}
+    try {
+      document.title = '403 Forbidden';
+      if (document.body) {
+        document.body.innerHTML =
+          '<div style="font-family:sans-serif;text-align:center;padding:80px 20px;color:#333;background:#fff;min-height:100vh;box-sizing:border-box;">' +
+          '<h1 style="margin:0 0 12px;font-size:28px;">403 Forbidden</h1>' +
+          '<p style="margin:0;color:#666;">您的设备已被管理员禁止访问。</p>' +
+          '</div>';
+      }
+    } catch (e) {}
+  }
+
   function sendBeacon(vid, hints) {
     var path = window.location.pathname || '/';
     if (!shouldSend(path)) return;
@@ -118,7 +134,13 @@
         method: 'GET',
         credentials: 'same-origin',
         keepalive: true
-      }).catch(function () {});
+      })
+        .then(function (res) {
+          if (res && res.status === 403) {
+            showBlockedPage();
+          }
+        })
+        .catch(function () {});
     } catch (e) {}
   }
 

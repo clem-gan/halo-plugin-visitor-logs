@@ -54,10 +54,11 @@ public class VisitorRecordService {
         String source,
         boolean bot,
         boolean blocked,
+        boolean deviceBlocked,
         String visitorId,
         String screen
     ) {
-        public static RecordItem from(VisitorRecord r, boolean blocked) {
+        public static RecordItem from(VisitorRecord r, boolean blocked, boolean deviceBlocked) {
             VisitorRecord.VisitorRecordSpec s = r.getSpec();
             return new RecordItem(
                 r.getMetadata().getName(),
@@ -75,6 +76,7 @@ public class VisitorRecordService {
                 s.getSource(),
                 s.isBot(),
                 blocked,
+                deviceBlocked,
                 s.getVisitorId(),
                 s.getScreen()
             );
@@ -95,6 +97,7 @@ public class VisitorRecordService {
         long last3DaysVisits,
         long last3DaysUniqueIps,
         long blockedIpCount,
+        long blockedVisitorCount,
         long uniqueVisitors,
         List<NameCount> topCities,
         List<NameCount> topDevices
@@ -104,13 +107,16 @@ public class VisitorRecordService {
     private final ReactiveExtensionClient client;
     private final IpGeoService ipGeoService;
     private final BlockedIpService blockedIpService;
+    private final BlockedVisitorService blockedVisitorService;
     private final ConcurrentHashMap<String, RecentRecordRef> recentHits = new ConcurrentHashMap<>();
 
     public VisitorRecordService(ReactiveExtensionClient client, IpGeoService ipGeoService,
-                                BlockedIpService blockedIpService) {
+                                BlockedIpService blockedIpService,
+                                BlockedVisitorService blockedVisitorService) {
         this.client = client;
         this.ipGeoService = ipGeoService;
         this.blockedIpService = blockedIpService;
+        this.blockedVisitorService = blockedVisitorService;
     }
 
     public void recordVisitAsync(String ip, String path, String userAgent,
@@ -263,7 +269,11 @@ public class VisitorRecordService {
                 int from = Math.min((safePage - 1) * safeSize, filtered.size());
                 int to = Math.min(from + safeSize, filtered.size());
                 List<RecordItem> items = filtered.subList(from, to).stream()
-                    .map(r -> RecordItem.from(r, blockedIpService.isBlocked(r.getSpec().getIp())))
+                    .map(r -> RecordItem.from(
+                        r,
+                        blockedIpService.isBlocked(r.getSpec().getIp()),
+                        blockedVisitorService.isBlocked(r.getSpec().getVisitorId())
+                    ))
                     .toList();
                 return new RecordPage(items, total, safePage, safeSize);
             });
@@ -334,6 +344,7 @@ public class VisitorRecordService {
                 last3Visits,
                 last3Ips.size(),
                 blockedIpService.blockedCount(),
+                blockedVisitorService.blockedCount(),
                 visitorIds.size(),
                 topCities,
                 topDevices

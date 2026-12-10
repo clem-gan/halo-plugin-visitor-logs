@@ -1,6 +1,7 @@
 package dev.clem.visitorlogs;
 
 import dev.clem.visitorlogs.service.BlockedIpService;
+import dev.clem.visitorlogs.service.BlockedVisitorService;
 import dev.clem.visitorlogs.service.DeviceParser;
 import dev.clem.visitorlogs.service.VisitorRecordService;
 import java.net.InetSocketAddress;
@@ -35,6 +36,13 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
         + "<h1>403 Forbidden</h1><p>您的 IP 已被管理员禁止访问。</p></body></html>"
     ).getBytes(StandardCharsets.UTF_8);
 
+    private static final byte[] FORBIDDEN_DEVICE_HTML = (
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\">"
+        + "<title>403 Forbidden</title>"
+        + "<body style=\"font-family:sans-serif;text-align:center;padding:80px 20px;color:#333\">"
+        + "<h1>403 Forbidden</h1><p>您的设备已被管理员禁止访问。</p></body></html>"
+    ).getBytes(StandardCharsets.UTF_8);
+
     private static final List<String> EXCLUDED_PREFIXES = List.of(
         "/apis/", "/api/", "/console", "/uc", "/login", "/logout", "/signup",
         "/themes/", "/plugins/", "/upload/", "/assets/", "/actuator",
@@ -50,10 +58,14 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
 
     private final VisitorRecordService visitorRecordService;
     private final BlockedIpService blockedIpService;
+    private final BlockedVisitorService blockedVisitorService;
 
-    public VisitorLogWebFilter(VisitorRecordService visitorRecordService, BlockedIpService blockedIpService) {
+    public VisitorLogWebFilter(VisitorRecordService visitorRecordService,
+                               BlockedIpService blockedIpService,
+                               BlockedVisitorService blockedVisitorService) {
         this.visitorRecordService = visitorRecordService;
         this.blockedIpService = blockedIpService;
+        this.blockedVisitorService = blockedVisitorService;
     }
 
     @Override
@@ -65,13 +77,15 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
         String ip = extractClientIp(request);
+        HttpCookie vidCookie = request.getCookies().getFirst("vl_vid");
+        String cookieVid = vidCookie != null ? vidCookie.getValue() : "";
 
         if (!ip.isEmpty() && !isLoopback(ip) && blockedIpService.isBlocked(ip)) {
-            ServerHttpResponse response = exchange.getResponse();
-            response.setStatusCode(HttpStatus.FORBIDDEN);
-            response.getHeaders().setContentType(new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8));
-            DataBuffer buffer = response.bufferFactory().wrap(FORBIDDEN_HTML);
-            return response.writeWith(Mono.just(buffer));
+            return writeForbidden(exchange, FORBIDDEN_HTML);
+        }
+
+        if (!ip.isEmpty() && !isLoopback(ip) && !cookieVid.isEmpty() && blockedVisitorService.isBlocked(cookieVid)) {
+            return writeForbidden(exchange, FORBIDDEN_DEVICE_HTML);
         }
 
         if (request.getMethod() != HttpMethod.GET) {
@@ -88,8 +102,6 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
 
         String ua = request.getHeaders().getFirst(HttpHeaders.USER_AGENT);
         DeviceParser.ClientHints hints = extractClientHints(request.getHeaders());
-        HttpCookie vidCookie = request.getCookies().getFirst("vl_vid");
-        String cookieVid = vidCookie != null ? vidCookie.getValue() : "";
 
         return chain.filter(exchange).doOnSuccess(ignored -> {
             if (ip.isBlank() || isLoopback(ip)) {
@@ -100,6 +112,15 @@ public class VisitorLogWebFilter implements AdditionalWebFilter {
                 visitorRecordService.recordVisitAsync(ip, path, ua, hints, cookieVid);
             }
         });
+    }
+
+    private static Mono<Void> writeForbidden(ServerWebExchange exchange, byte[] htmlBytes) {
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(HttpStatus.FORBIDDEN);
+        response.getHeaders().setContentType(new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8));
+        response.getHeaders().setCacheControl("no-store");
+        DataBuffer buffer = response.bufferFactory().wrap(htmlBytes);
+        return response.writeWith(Mono.just(buffer));
     }
 
     private static DeviceParser.ClientHints extractClientHints(HttpHeaders headers) {

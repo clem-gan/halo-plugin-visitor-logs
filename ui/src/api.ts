@@ -18,6 +18,7 @@ export interface RecordItem {
   source: string
   bot: boolean
   blocked: boolean
+  deviceBlocked: boolean
   visitorId: string | null
   screen: string | null
 }
@@ -42,6 +43,7 @@ export interface StatsResponse {
   last3DaysVisits: number
   last3DaysUniqueIps: number
   blockedIpCount: number
+  blockedVisitorCount: number
   uniqueVisitors: number
   topCities: NameCount[]
   topDevices: NameCount[]
@@ -53,6 +55,19 @@ export interface BlockedIpItem {
   reason: string
   city: string
   deviceModel: string
+  blockedAt: string
+}
+
+export interface BlockedVisitorItem {
+  name: string
+  visitorId: string
+  reason: string
+  lastIp: string
+  city: string
+  deviceModel: string
+  os: string
+  browser: string
+  screen: string
   blockedAt: string
 }
 
@@ -74,6 +89,19 @@ export const api = {
     axiosInstance.post<BlockedIpItem>(`${BASE}/blocked-ips`, payload),
   unblockIp: (ip: string) =>
     axiosInstance.delete(`${BASE}/blocked-ips/${encodeURIComponent(ip)}`),
+  blockedVisitors: () => axiosInstance.get<BlockedVisitorItem[]>(`${BASE}/blocked-visitors`),
+  blockVisitor: (payload: {
+    visitorId: string
+    reason?: string
+    lastIp?: string
+    city?: string
+    deviceModel?: string
+    os?: string
+    browser?: string
+    screen?: string | null
+  }) => axiosInstance.post<BlockedVisitorItem>(`${BASE}/blocked-visitors`, payload),
+  unblockVisitor: (visitorId: string) =>
+    axiosInstance.delete(`${BASE}/blocked-visitors/${encodeURIComponent(visitorId)}`),
   dashboardVisibility: () =>
     axiosInstance.get<{ enabled: boolean }>(`${BASE}/dashboard-visibility`),
   setDashboardVisibility: (enabled: boolean) =>

@@ -148,6 +148,51 @@ function confirmUnblock(item: RecordItem) {
   })
 }
 
+function confirmBlockDevice(item: RecordItem) {
+  if (props.editMode || props.previewMode || !item.visitorId) return
+  Dialog.warning({
+    title: '拉黑设备',
+    description: `确定拉黑设备 ${item.visitorId}（${item.deviceModel || '未知设备'}，IP ${item.ip}）吗？即使更换 IP 也会继续拦截。`,
+    confirmType: 'danger',
+    onConfirm: async () => {
+      try {
+        await api.blockVisitor({
+          visitorId: item.visitorId!,
+          reason: '仪表盘手动拉黑设备',
+          lastIp: item.ip,
+          city: item.city,
+          deviceModel: item.deviceModel,
+          os: item.os,
+          browser: item.browser,
+          screen: item.screen,
+        })
+        Toast.success(`已拉黑设备 ${item.visitorId}`)
+        await fetchData()
+      } catch (e: any) {
+        Toast.error(e?.response?.data?.detail || e?.response?.data?.message || '拉黑设备失败')
+      }
+    },
+  })
+}
+
+function confirmUnblockDevice(item: RecordItem) {
+  if (props.editMode || props.previewMode || !item.visitorId) return
+  Dialog.warning({
+    title: '解封设备',
+    description: `确定将设备 ${item.visitorId} 移出设备黑名单吗？（若之前曾关联自动拉黑过该设备的新 IP，请在「IP 黑名单」中按需一并解封）`,
+    confirmType: 'primary',
+    onConfirm: async () => {
+      try {
+        await api.unblockVisitor(item.visitorId!)
+        Toast.success(`已解封设备 ${item.visitorId}`)
+        await fetchData()
+      } catch (e: any) {
+        Toast.error(e?.response?.data?.detail || '解封设备失败')
+      }
+    },
+  })
+}
+
 function deviceKind(item: RecordItem): 'bot' | 'phone' | 'tablet' | 'pc' {
   if (item.bot) return 'bot'
   const dev = (item.deviceModel || '').toLowerCase()
@@ -203,7 +248,10 @@ onMounted(fetchData)
             近 3 天访问：<strong>{{ stats.last3DaysVisits }}</strong>
           </span>
           <span v-if="stats && stats.blockedIpCount > 0" class="vl-stat-pill vl-stat-pill-danger">
-            已拉黑：<strong>{{ stats.blockedIpCount }}</strong>
+            已拉黑 IP：<strong>{{ stats.blockedIpCount }}</strong>
+          </span>
+          <span v-if="stats && stats.blockedVisitorCount > 0" class="vl-stat-pill vl-stat-pill-danger">
+            已拉黑设备：<strong>{{ stats.blockedVisitorCount }}</strong>
           </span>
         </div>
 
@@ -247,7 +295,7 @@ onMounted(fetchData)
               <th>城市</th>
               <th>设备型号</th>
               <th>访问页面</th>
-              <th style="width: 74px; text-align: right;">操作</th>
+              <th style="width: 138px; text-align: right;">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -262,15 +310,17 @@ onMounted(fetchData)
                 <div v-if="item.isp" class="vl-sub">{{ item.isp }}</div>
               </td>
               <td v-if="localShowVisitorId">
-                <button
-                  v-if="item.visitorId"
-                  type="button"
-                  class="vl-vid-pill"
-                  :title="`点击查看访客 ${item.visitorId} 的全部访问记录`"
-                  @click="openFullPage(item.visitorId)"
-                >
-                  {{ item.visitorId }}
-                </button>
+                <div v-if="item.visitorId" class="vl-vid-row">
+                  <button
+                    type="button"
+                    class="vl-vid-pill"
+                    :title="`点击查看访客 ${item.visitorId} 的全部访问记录`"
+                    @click="openFullPage(item.visitorId)"
+                  >
+                    {{ item.visitorId }}
+                  </button>
+                  <VTag v-if="item.deviceBlocked" theme="danger">已拉黑</VTag>
+                </div>
                 <span v-else class="vl-sub">-</span>
               </td>
               <td class="vl-time">{{ formatTime(item.visitedAt) }}</td>
@@ -294,21 +344,38 @@ onMounted(fetchData)
                 <span class="vl-path" :title="item.path">{{ item.path || '/' }}</span>
               </td>
               <td style="text-align: right; white-space: nowrap;">
-                <VButton
-                  v-if="!item.blocked"
-                  size="xs"
-                  type="danger"
-                  @click="confirmBlock(item)"
-                >
-                  拉黑
-                </VButton>
-                <VButton
-                  v-else
-                  size="xs"
-                  @click="confirmUnblock(item)"
-                >
-                  解封
-                </VButton>
+                <div class="vl-action-btns">
+                  <VButton
+                    v-if="!item.blocked"
+                    size="xs"
+                    type="danger"
+                    @click="confirmBlock(item)"
+                  >
+                    拉黑IP
+                  </VButton>
+                  <VButton
+                    v-else
+                    size="xs"
+                    @click="confirmUnblock(item)"
+                  >
+                    解封IP
+                  </VButton>
+                  <VButton
+                    v-if="item.visitorId && !item.deviceBlocked"
+                    size="xs"
+                    type="danger"
+                    @click="confirmBlockDevice(item)"
+                  >
+                    拉黑设备
+                  </VButton>
+                  <VButton
+                    v-else-if="item.visitorId && item.deviceBlocked"
+                    size="xs"
+                    @click="confirmUnblockDevice(item)"
+                  >
+                    解封设备
+                  </VButton>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -423,10 +490,17 @@ onMounted(fetchData)
 .vl-table tbody tr:hover {
   background: #f9fafb;
 }
-.vl-ip-row {
+.vl-ip-row,
+.vl-vid-row {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.vl-action-btns {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
 }
 .vl-ip {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
